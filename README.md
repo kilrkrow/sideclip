@@ -49,6 +49,7 @@ Output: `bin\Release\net8.0-windows\win-x64\publish\Sideclip.exe`
 ## Daily use
 
 - **Picker:** `Ctrl+Shift+Win+V` (type to filter). Enter, Shift+Enter, double-click, and Copy place text or images on the ordinary Windows clipboard only. Your own Ctrl+V / Paste remains normal afterward. Sideclip does not simulate Ctrl+V from those actions.
+- **Pinning:** press `Ctrl+P` on the selected row, or click the pin on a row, to pin a clip. Pinned clips are listed first and are kept across restarts. They are not counted against the 500-clip limit and are not removed by it, and they survive **Clear history (keeps pinned)** (tray), the picker Clear button, and Shift+Delete. Deleting a pinned clip asks first. Secrets cannot be pinned.
 - **Screenshot path:** `Ctrl+Shift+Win+P` types the newest file in `Pictures\Screenshots`.
 - Tray icon for history, **Settings...**, TTL, About, and Exit.
 - Hotkeys are configurable from **Settings...**. Defaults never bind `Win+V`, `Ctrl+Win+V`, or `Ctrl+Win+P`.

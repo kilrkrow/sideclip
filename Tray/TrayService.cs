@@ -33,7 +33,7 @@ internal sealed class TrayService : IDisposable
         _openPickerItem = new ToolStripMenuItem(OpenLabel());
         _openPickerItem.Click += (_, _) => OpenPicker?.Invoke();
         _menu.Items.Add(_openPickerItem);
-        _menu.Items.Add("Clear history", null, (_, _) => ClearHistory?.Invoke());
+        _menu.Items.Add(TrayMenuModel.ClearHistoryLabel, null, (_, _) => ClearHistory?.Invoke());
 #if DEBUG
         var debug = new ToolStripMenuItem("Debug window") { Checked = settings.ShowDebugWindow, CheckOnClick = true };
         debug.CheckedChanged += (_, _) =>

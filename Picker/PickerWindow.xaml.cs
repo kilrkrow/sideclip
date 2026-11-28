@@ -13,6 +13,11 @@ internal static class PickerKeyMapping
 {
     public static PickerCommitAction Resolve(Key key, ModifierKeys modifiers, ClipEntry? entry, bool typeOutEnabled) =>
         key == Key.Enter ? PickerCommitAction.Copy : PickerCommitAction.None;
+
+    // In-picker pin shortcut. Exactly Ctrl: Ctrl+Shift+P, Ctrl+Alt+P and any
+    // chord that includes the Windows key are not ours.
+    public static bool IsPinChord(Key key, ModifierKeys modifiers) =>
+        key == Key.P && modifiers == ModifierKeys.Control;
 }
 public partial class PickerWindow : Window
 {
@@ -26,6 +31,8 @@ public partial class PickerWindow : Window
     private bool _didCommit;
     private bool _typeOutEnabled;
     private string? _typeOutShortcutDisplay;
+    private ClipEntry? _pendingDelete;
+    private ClipEntry? _pendingSelect;
 
     public PickerWindow(IEnumerable<ClipEntry> entries, IntPtr restoreHwnd, Action<ClipEntry, bool> commit, bool typeOutEnabled = false, string? typeOutShortcut = null)
     {
@@ -62,6 +69,8 @@ public partial class PickerWindow : Window
             NavHelp.Text = PickerNoArmHelp.NavigationLine;
         if (CopyHelp is not null)
             CopyHelp.Text = PickerNoArmHelp.CopyLine;
+        if (PinHelp is not null)
+            PinHelp.Text = PickerNoArmHelp.PinLine;
         if (TypeOutHelp is not null)
             TypeOutHelp.Text = PickerNoArmHelp.FormatTypeOutLine(_typeOutEnabled, _typeOutShortcutDisplay);
     }
@@ -70,6 +79,7 @@ public partial class PickerWindow : Window
     {
         _shown.Clear();
         List.Items.Clear();
+        CancelDeleteConfirm();
 
         var q = _filter.Trim();
         Header.Text = string.IsNullOrEmpty(_filter) ? "Search clipboard..." : _filter;
@@ -79,7 +89,7 @@ public partial class PickerWindow : Window
                 : System.Windows.Media.Brushes.Gray
             : new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0xE5, 0xE9, 0xF6));
 
-        foreach (var e in _all)
+        foreach (var e in PickerPinRules.Sort(_all))
         {
             if (!Matches(e, q))
                 continue;
@@ -97,8 +107,11 @@ public partial class PickerWindow : Window
         if (_shown.Count > 0)
         {
             // Programmatic highlight only. Never primes a candidate.
-            var keep = _deliberate is not null ? _shown.IndexOf(_deliberate) : -1;
+            var keep = _pendingSelect is not null ? _shown.IndexOf(_pendingSelect)
+                : _deliberate is not null ? _shown.IndexOf(_deliberate) : -1;
+            _pendingSelect = null;
             List.SelectedIndex = keep >= 0 ? keep : 0;
+            if (keep >= 0) List.ScrollIntoView(List.SelectedItem);
         }
         else
             ShowPreview(null);
@@ -151,11 +164,12 @@ public partial class PickerWindow : Window
             new System.Windows.Documents.TextRange(FooterHelp.ContentStart, FooterHelp.ContentEnd).Text);
     }
 
-    private static FrameworkElement BuildRow(ClipEntry e)
+    private FrameworkElement BuildRow(ClipEntry e)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         if (e.IsImage)
         {
@@ -182,12 +196,75 @@ public partial class PickerWindow : Window
         };
         Grid.SetColumn(label, 1);
         grid.Children.Add(label);
+        // Secrets get no pin control at all.
+        if (PickerPinRules.CanPin(e))
+        {
+            var pin = new PinGlyph(e)
+            {
+                Margin = new Thickness(10, 0, 0, 0),
+                Padding = new Thickness(6, 2, 6, 2),
+                FontFamily = new System.Windows.Media.FontFamily(PickerPinRules.GlyphFontFamily),
+                FontSize = 15,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                Background = System.Windows.Media.Brushes.Transparent, // whole padded box is clickable
+                Text = PickerPinRules.GlyphFor(e),
+                ToolTip = PickerPinRules.TipFor(e),
+                Foreground = e.IsPinned ? PinnedBrush : UnpinnedBrush
+            };
+            System.Windows.Automation.AutomationProperties.SetName(pin, e.IsPinned ? "Pinned. Unpin" : "Pin this clip");
+            pin.MouseLeftButtonDown += OnPinClick;
+            Grid.SetColumn(pin, 2);
+            grid.Children.Add(pin);
+            if (e.IsPinned)
+                label.FontWeight = FontWeights.SemiBold;
+        }
         grid.Tag = e;
         return grid;
     }
 
+    private static readonly System.Windows.Media.Brush PinnedBrush = Frozen(0xE0, 0xAF, 0x68);
+    private static readonly System.Windows.Media.Brush UnpinnedBrush = Frozen(0x6E, 0x72, 0x7F);
+
+    private static System.Windows.Media.Brush Frozen(byte r, byte g, byte b)
+    {
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    // The pin control on a row. A dedicated type lets double-click handling
+    // tell a pin click from a row activation.
+    private sealed class PinGlyph : TextBlock
+    {
+        public ClipEntry Entry { get; }
+        public PinGlyph(ClipEntry entry) { Entry = entry; }
+    }
+
+    private void OnPinClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is PinGlyph pin)
+            TogglePin(pin.Entry);
+        e.Handled = true;
+    }
+
+    /// <summary>Raised after a clip is pinned or unpinned so the history can save it.</summary>
+    public event Action<ClipEntry>? PinChanged;
+
+    private void TogglePin(ClipEntry? entry)
+    {
+        // Secrets are never pinned: no control on the row and Ctrl+P is ignored.
+        if (entry is null || !PickerPinRules.CanPin(entry)) return;
+        entry.IsPinned = !entry.IsPinned;
+        PinChanged?.Invoke(entry);
+        _pendingSelect = entry;
+        ApplyFilter();
+    }
+
     private void OnSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_pendingDelete is not null && !ReferenceEquals(Selected(), _pendingDelete))
+            CancelDeleteConfirm();
         ShowPreview(Selected());
         RefreshTypeOut(Selected());
     }
@@ -233,6 +310,22 @@ public partial class PickerWindow : Window
 
     private void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (_pendingDelete is not null)
+        {
+            // While the delete question is open only Y (delete) and Esc/N (keep) act.
+            if (e.Key == Key.Y) ConfirmDelete();
+            else if (e.Key == Key.Escape || e.Key == Key.N) CancelDeleteConfirm();
+            e.Handled = true;
+            return;
+        }
+
+        if (PickerKeyMapping.IsPinChord(e.Key, Keyboard.Modifiers))
+        {
+            TogglePin(Selected());
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.Escape)
         {
             EscapePicker();
@@ -314,14 +407,55 @@ public partial class PickerWindow : Window
         {
             var sel = Selected();
             if (sel is not null)
-            {
-                _all.Remove(sel);
-                Deleted?.Invoke(sel);
-                ApplyFilter();
-            }
+                RequestDelete(sel);
 
             e.Handled = true;
         }
+    }
+
+    // An unpinned clip is deleted at once; a pinned clip asks first.
+    private void RequestDelete(ClipEntry entry)
+    {
+        if (PickerPinRules.NeedsDeleteConfirm(entry))
+            BeginDeleteConfirm(entry);
+        else
+            DeleteNow(entry);
+    }
+
+    private void DeleteNow(ClipEntry entry)
+    {
+        _all.Remove(entry);
+        Deleted?.Invoke(entry);
+        ApplyFilter();
+    }
+
+    private void BeginDeleteConfirm(ClipEntry entry)
+    {
+        _pendingDelete = entry;
+        DeleteConfirmText.Text = PickerPinRules.DeletePinnedPrompt;
+        DeleteConfirmBar.Visibility = Visibility.Visible;
+    }
+
+    private void CancelDeleteConfirm()
+    {
+        _pendingDelete = null;
+        DeleteConfirmBar.Visibility = Visibility.Collapsed;
+    }
+
+    private void ConfirmDelete()
+    {
+        var entry = _pendingDelete;
+        CancelDeleteConfirm();
+        if (entry is not null) DeleteNow(entry);
+        List.Focus();
+    }
+
+    private void OnConfirmDeleteClick(object sender, RoutedEventArgs e) => ConfirmDelete();
+
+    private void OnKeepPinnedClick(object sender, RoutedEventArgs e)
+    {
+        CancelDeleteConfirm();
+        List.Focus();
     }
 
     public event Action<ClipEntry>? Deleted;
@@ -333,7 +467,8 @@ public partial class PickerWindow : Window
 
     private void ClearAll()
     {
-        _all.Clear();
+        // Pinned clips stay; the history clears everything else.
+        _all.RemoveAll(entry => !entry.IsPinned);
         _filter = string.Empty;
         Cleared?.Invoke();
         ApplyFilter();
@@ -343,6 +478,11 @@ public partial class PickerWindow : Window
     {
         if (string.IsNullOrEmpty(e.Text) || e.Text == "\r" || e.Text == "\n")
             return;
+        if (_pendingDelete is not null)
+        {
+            e.Handled = true;
+            return;
+        }
         _filter += e.Text;
         ApplyFilter();
         e.Handled = true;
@@ -364,6 +504,12 @@ public partial class PickerWindow : Window
 
     private void OnRowActivate(object sender, MouseButtonEventArgs e)
     {
+        // A double-click on the pin is two pin clicks, not a row copy.
+        if (e.OriginalSource is PinGlyph || Mouse.DirectlyOver is PinGlyph)
+        {
+            e.Handled = true;
+            return;
+        }
         Commit(paste: false);
         e.Handled = true;
     }

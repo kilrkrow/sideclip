@@ -36,6 +36,9 @@ internal static class PickerNoArmHelp
             + ". Select text, focus destination, then press shortcut.";
     }
 
+    /// <summary>Pinning help shown in its own footer line.</summary>
+    public static string PinLine => PickerPinRules.PinLine;
+
     public static string ComposeCompactHelp(bool enabled, string? shortcutDisplay) =>
         NavigationLine + " " + CopyLine + " " + FormatTypeOutLine(enabled, shortcutDisplay);
 
