@@ -130,9 +130,33 @@ public sealed class ClipHistoryStore : IDisposable
         return entry;
     }
 
-    public void RemoveEntry(ClipEntry entry) => RemoveEntry(entry, EntryInvalidationReason.Deleted);
+    /// <summary>
+    /// Explicit single-clip removal. A pinned clip is refused unless the caller
+    /// states that the user confirmed deleting it (the picker asks first).
+    /// Returns false when a pinned clip was refused.
+    /// </summary>
+    public bool RemoveEntry(ClipEntry entry, bool confirmedPinnedDelete = false)
+    {
+        if (entry.IsPinned && !confirmedPinnedDelete) return false;
+        RemoveEntry(entry, EntryInvalidationReason.Deleted);
+        return true;
+    }
 
-    private void RemoveEntry(ClipEntry entry, EntryInvalidationReason reason)
+    /// <summary>
+    /// Pins or unpins a clip and saves it. Secrets can never be pinned.
+    /// Returns false when the request was refused or the clip is not in the history.
+    /// </summary>
+    public bool SetPinned(ClipEntry entry, bool pinned)
+    {
+        if (pinned && entry.IsSecret) return false;
+        lock (_entries)
+            if (!_entries.Contains(entry, ReferenceEqualityComparer.Instance)) return false;
+        entry.IsPinned = pinned;
+        if (!entry.IsSecret) PersistNonSecrets();
+        return true;
+    }
+
+    private void RemoveEntry(ClipEntry entry, EntryInvalidationReason reason, bool persist = true)
     {
         lock (_entries)
         {
@@ -151,8 +175,20 @@ public sealed class ClipHistoryStore : IDisposable
 
         entry.WipePayload();
         Invalidated(entry, reason);
-        if (!entry.IsSecret)
+        if (persist && !entry.IsSecret)
             PersistNonSecrets();
+    }
+
+    /// <summary>
+    /// What "Clear history" does: removes secrets and every unpinned clip, and
+    /// keeps pinned clips (and their image files).
+    /// </summary>
+    public void ClearHistory()
+    {
+        ClipEntry[] victims;
+        lock (_entries) victims = _entries.Where(entry => !entry.IsPinned).ToArray();
+        foreach (var entry in victims) RemoveEntry(entry, EntryInvalidationReason.Cleared, persist: false);
+        PersistNonSecrets();
     }
 
     public void ClearNonSecrets()
@@ -223,10 +259,17 @@ public sealed class ClipHistoryStore : IDisposable
 
     private void Trim()
     {
-        while (_entries.Count > MaxEntries)
+        // Pinned clips are neither counted against the cap nor trimmed.
+        while (true)
         {
-            var last = _entries[^1];
-            RemoveEntry(last);
+            ClipEntry? oldest = null;
+            lock (_entries)
+            {
+                if (_entries.Count(entry => !entry.IsPinned) > MaxEntries)
+                    oldest = _entries.LastOrDefault(entry => !entry.IsPinned);
+            }
+            if (oldest is null) return;
+            RemoveEntry(oldest, EntryInvalidationReason.Deleted);
         }
     }
 
@@ -254,7 +297,8 @@ public sealed class ClipHistoryStore : IDisposable
                 var rec = new PersistedClip
                 {
                     Owner = e.OwnerExe,
-                    CopiedAt = e.CopiedAt
+                    CopiedAt = e.CopiedAt,
+                    Pinned = e.IsPinned
                 };
 
                 if (e.IsImage && e.ImagePng is not null)
@@ -322,7 +366,7 @@ public sealed class ClipHistoryStore : IDisposable
                 if (string.IsNullOrEmpty(text) && png is null)
                     continue;
 
-                var entry = new ClipEntry(text, isSecret: false, rec.Owner ?? "unknown", png);
+                var entry = new ClipEntry(text, isSecret: false, rec.Owner ?? "unknown", png) { IsPinned = rec.Pinned };
                 lock (_entries) _entries.Add(entry);
                 var preview = entry.IsImage ? ImageCaption(entry) : ClipEntry.MakeNonSecretPreview(text);
                 Rows.Add(new ClipEntryView(entry, () => _ttl, () => _ttlEnabled, preview));

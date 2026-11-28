@@ -11,6 +11,17 @@ public sealed class ClipEntry
     public DateTime CopiedAt { get; }
     public bool IsSecret { get; private set; }
 
+    private volatile bool _isPinned;
+    /// <summary>
+    /// A pinned clip is exempt from the entry cap and from Clear history.
+    /// Secrets can never be pinned: the setter ignores true for a secret.
+    /// </summary>
+    public bool IsPinned
+    {
+        get => _isPinned;
+        set => _isPinned = value && !IsSecret;
+    }
+
     public string OwnerExe { get; }
     public byte[]? ImagePng { get; }
     public bool IsImage => ImagePng is { Length: > 0 };

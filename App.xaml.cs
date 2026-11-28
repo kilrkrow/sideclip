@@ -328,7 +328,7 @@ public partial class App : System.Windows.Application
     private void ClearHistory()
     {
         _typeOut?.Cancel();
-        _history?.ClearAll();
+        _history?.ClearHistory();
         if (_picker is not null)
         {
             _picker.Close();
@@ -344,7 +344,8 @@ public partial class App : System.Windows.Application
         _typeOut?.Cancel();
         var restore = IntPtr.Zero;
         _picker = new PickerWindow(_history.PickerEntries(), restore, CommitPick, _settings.TypeOutEnabled, CurrentTypeOutShortcutDisplay);
-        _picker.Deleted += entry => _history.RemoveEntry(entry);
+        _picker.Deleted += entry => _history.RemoveEntry(entry, confirmedPinnedDelete: true);
+        _picker.PinChanged += entry => _history.SetPinned(entry, entry.IsPinned);
         _picker.CandidateSelected += entry => _typeOut?.SelectCandidate(entry);
         _picker.CandidateInvalidated += () => _typeOut?.Cancel();
         _picker.Activated += (_, _) => _typeOut?.RefreshCancellation(true);
